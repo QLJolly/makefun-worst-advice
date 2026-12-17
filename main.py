@@ -1,47 +1,87 @@
-#!/usr/bin/env python3
-"""Write the worst-advice one-liner to /output/entry.txt."""
+"""Emit a single short anecdote to the entry file.
+
+The destination defaults to the platform output directory, with a
+working-directory fallback for environments where that location cannot
+be used.  An explicit OUTPUT_PATH environment variable takes precedence
+over both defaults, which keeps local checks isolated from real output.
+"""
 
 import os
+import sys
 from pathlib import Path
 
-LINE = (
-    "Dad said 'never lend family money, give it' \u2014 I gave my brother "
+
+ANECDOTE = (
+    "Dad said 'never lend family money, give it' — I gave my brother "
     "$3,000 for rent; he bought a jetski named Rent. I get lake photos."
 )
+MIN_CHARS = 1
+MAX_CHARS = 140
 
 
-def validate(line: str) -> str:
-    """Enforce the competition gate before writing anything."""
-    if not line.strip():
-        raise ValueError("entry must not be blank")
-    if "\n" in line or "\r" in line:
-        raise ValueError("entry must be a single line")
-    if not 1 <= len(line) <= 140:
-        raise ValueError(f"entry must be 1-140 characters, got {len(line)}")
-    line.encode("utf-8")  # raises if not encodable as UTF-8
-    return line
+class EntryProblem(ValueError):
+    """Raised when the anecdote does not satisfy the entry gate."""
 
 
-def output_path() -> Path:
-    override = os.environ.get("OUTPUT_PATH")
-    if override:
-        return Path(override)
-    primary = Path("/output/entry.txt")
+class AnecdoteEntry:
+    """A checked one-line entry plus the logic for placing it on disk."""
+
+    def __init__(self, text):
+        self.text = text
+        self._check()
+
+    def _check(self):
+        if not isinstance(self.text, str):
+            raise EntryProblem("entry must be text")
+        if "\n" in self.text or "\r" in self.text:
+            raise EntryProblem("entry must fit on exactly one line")
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in self.text):
+            raise EntryProblem("entry must not contain control characters")
+        if self.text != self.text.strip():
+            raise EntryProblem("entry must not have leading or trailing whitespace")
+        if not self.text.strip():
+            raise EntryProblem("entry must not be blank")
+        size = len(self.text)
+        if size < MIN_CHARS or size > MAX_CHARS:
+            raise EntryProblem(
+                f"entry length {size} is outside {MIN_CHARS}-{MAX_CHARS} characters"
+            )
+        try:
+            self.text.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise EntryProblem("entry is not encodable as UTF-8") from exc
+
+    def payload(self):
+        return self.text + "\n"
+
+    def destinations(self):
+        override = os.environ.get("OUTPUT_PATH")
+        if override:
+            return [Path(override)]
+        return [Path("/output/entry.txt"), Path("./entry.txt")]
+
+    def store(self):
+        data = self.payload()
+        last_error = None
+        for target in self.destinations():
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(data, encoding="utf-8", newline="\n")
+            except OSError as exc:
+                last_error = exc
+                continue
+            return target
+        raise OSError(f"no writable destination for entry file: {last_error}")
+
+
+def run():
     try:
-        primary.parent.mkdir(parents=True, exist_ok=True)
-        return primary
-    except OSError:
-        return Path("entry.txt")
-
-
-def main() -> None:
-    text = validate(LINE) + "\n"
-    path = output_path()
-    try:
-        path.write_text(text, encoding="utf-8")
-    except OSError:
-        Path("entry.txt").write_text(text, encoding="utf-8")
+        AnecdoteEntry(ANECDOTE).store()
+    except (EntryProblem, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(run())
